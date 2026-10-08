@@ -35,6 +35,7 @@ scripts/
   ensure_geodata.py      garantiza las capas de un pais en Azure (idempotente)
   upload_geodata.py      sube las capas de country-geodata a Azure
   geodata_subregiones.py une subregiones de Geofabrik (Brasil, EEUU, Rusia...)
+  quitar_columnas_mapeo.py publica un _v2 sin las columnas del split por embotellador
 ```
 
 ## Convenciones del datalake
@@ -47,8 +48,12 @@ Todo vive en el contenedor `prospecting-data`, bajo
 | `sl` | argentina, bolivia, chile |
 | `lc` | peru, colombia, republicaDominicana |
 | `br` | brasil |
+| `mx` | mexico |
 
 - Resultados: `<region>/<pais>/<embotellador>/<AAAAMM>/{1,2}_priority_<embotellador>_<pais>_<AAAAMMDD>.csv`
+  Desde Mexico 202610 el entregable del paso 2 se pide como
+  `Dataplor_on_premise_priority_<embotellador>_<pais>_<AAAAMM>.csv`, sin numero. Usa el
+  nombre que pida el pedido y mira que convencion ya tiene la carpeta destino.
 - Capas geograficas del pais: `<region>/<pais>/WorldPop_Overpass/`
   (`<iso3>_red_vial_overpass_turbo.geojson`, `<iso3>_parada_bus_overpass_turbo.geojson`,
   `<iso3>_pop_<ano>_CN_100m_<release>.tif`, `pop_by_hex_res8.parquet`)
@@ -69,6 +74,10 @@ que no hace nada si ya estan.
 
 **El agregado raster -> H3 se cachea por pais** en `pop_by_hex_res8.parquet`. Borralo solo si
 cambia el raster.
+
+**Las corridas de dos bases no se entregan crudas.** Arrastran `metodo_mapeo`,
+`confianza_mapeo` y `flag_escala_mapeo` desde el split; despues de correr se publica un `_v2`
+sin ellas con `scripts/quitar_columnas_mapeo.py`. Las de fuente unica no las tienen.
 
 **Verifica contra Azure antes de asumir.** Contenedor, existencia del archivo y columnas: un
 `list_blobs` cuesta segundos y evita descubrir el problema a los 20 minutos de descarga.

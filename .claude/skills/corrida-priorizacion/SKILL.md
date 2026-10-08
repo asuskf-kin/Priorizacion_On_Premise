@@ -27,9 +27,15 @@ container_name: prospecting-data
 file_name: 2_priority_femsa_colombia_20260817
 ```
 
-Fijate que **el `file_name` que dan es el del paso 2**. El del paso 1 es el mismo con `1_`
-al principio. Y **la fuente viene sin contenedor**: casi siempre es
-`prospection-datacleaning`, pero verificalo, no lo asumas.
+Fijate que **el `file_name` que dan es el del paso 2**. Y **la fuente viene sin
+contenedor**: casi siempre es `prospection-datacleaning`, pero verificalo, no lo asumas.
+
+El nombre del paso 1 no siempre sale de agregarle `1_` al que te dieron. En Mexico 202610 el
+entregable se llama `Dataplor_on_premise_priority_<embotellador>_<pais>_<AAAAMM>`, que no
+lleva numero. Ahi la regla es: **usa textual el nombre que te dieron para el paso 2, y para
+el paso 1 segui la convencion que ya tenga la carpeta destino** — listala antes, suele haber
+corridas previas que la fijan (`1_priority_<embotellador>_<pais>_<AAAAMM>`). Si el par queda
+raro, decilo al reportar y ofrece renombrarlo; rehacer el paso 1 cuesta pocos minutos.
 
 ## 1. Verificar la fuente antes de escribir nada
 
@@ -52,7 +58,7 @@ Mira dos cosas en el listado:
 
 El pipeline soporta las dos formas y elige sola segun lo que declare el YAML:
 
-- **Fuente unica** (Peru, Bolivia, Brasil, Colombia, RD): solo `dataplor`. El archivo
+- **Fuente unica** (Peru, Bolivia, Brasil, Colombia, RD, Mexico): solo `dataplor`. El archivo
   `dataplor_final_pipeline_output_*` ya viene filtrado a On Premise y trae las 63 columnas.
   El pipeline se queda con 26.
 - **Dos bases** (Argentina, Chile): `datamatch` es el split del embotellador — define **que**
@@ -94,7 +100,7 @@ print('geodata:', c['step2_geo']['geodata']['prefix'])
 ```
 
 Las regiones no son intercambiables: `sl` para Argentina, Bolivia y Chile; `lc` para Peru,
-Colombia y Republica Dominicana; `br` para Brasil.
+Colombia y Republica Dominicana; `br` para Brasil; `mx` para Mexico.
 
 ## 4. Garantizar las capas del pais
 
@@ -118,6 +124,10 @@ Cosas a tener en cuenta cuando el pais es nuevo:
 - **Perfil de vias.** `standard` (con `tertiary`) es el default y es el correcto en
   Latinoamerica: en Brasil `tertiary` era el 39 % de la red. `trunk` solo si el usuario lo
   pide a sabiendas.
+- **Puede haber capas que no subiste vos.** Mexico ya las tenia, cargadas por otro proceso y
+  con prefijos inconsistentes (`mx_red_vial_...` junto a `mex_pop_...`). El descubrimiento
+  clasifica por el contenido del nombre, no por el prefijo, asi que funciona igual. No las
+  renombres ni las vuelvas a bajar.
 
 ## 5. Correr
 
@@ -128,6 +138,16 @@ uv run python -m pipeline --config <archivo>.yaml
 Sin `--step`, el paso 2 recibe el DataFrame en memoria y se ahorra bajar el CSV que el paso 1
 acaba de subir. Corre en background: una corrida va de 2 a 50 minutos.
 
+**La primera corrida de un pais paga el caché de poblacion** (6 min en Mexico, 16 en Brasil) y
+lo deja en `pop_by_hex_res8.parquet`; las siguientes lo leen en segundos. Por eso, con un pais
+nuevo, corre una sola hasta que termine y recien despues paralelizá: si lanzas dos a la vez,
+las dos calculan el mismo raster.
+
+**`WARNING | Incomplete download` no es un fallo.** Es el aviso que imprime el SDK de Azure
+antes de reintentar solo, y con los parametros de `azure_utils` (6 reintentos, 600 s) se
+recupera. Mira si el log avanza antes de matar el proceso: relanzar tira a la basura el paso 1
+que ya estaba escrito.
+
 ## 6. Verificar la salida
 
 ```python
@@ -135,8 +155,43 @@ p = svc.get_blob_client("prospecting-data", "<ruta del 2_priority>.csv").get_blo
 print(p.size/1e6, "MB", p.last_modified)
 ```
 
-Debe tener **36 columnas** (33 si la corrida uso dos bases y arrastro las del split) y la
+Debe tener **36 columnas** (41 si la corrida uso dos bases y arrastro las del split) y la
 misma cantidad de filas que reporto el paso 1.
+
+Verifica las columnas sobre el archivo publicado, no por deduccion — bajar los primeros
+100 KB alcanza:
+
+```python
+raw = svc.get_blob_client("prospecting-data", blob).download_blob(offset=0, length=100_000).readall()
+txt = raw.decode("utf-8-sig", errors="replace")
+df = pd.read_csv(io.StringIO(txt[:txt.rfind("
+")]), low_memory=False)
+sobran = [c for c in ("metodo_mapeo", "confianza_mapeo", "flag_escala_mapeo",
+                      "bottler", "city_bottler") if c in df.columns]
+print(len(df.columns), "columnas | del mapeo:", sobran or "NINGUNA")
+```
+
+Las ultimas 7 deben ser las geograficas: `hex_id`, `pop_count`, `pop_density`,
+`dist_to_main_road`, `car_mobility`, `dist_to_bus_stop`, `walk_mobility`.
+
+## 7. Quitar las columnas del mapeo (solo corridas de dos bases)
+
+Las corridas con `datamatch` arrastran `metodo_mapeo`, `confianza_mapeo` y
+`flag_escala_mapeo` desde el split. Son de uso interno del mapeo por embotellador y no van
+en el entregable, asi que despues de correr se publica una version `_v2` sin ellas:
+
+```bash
+uv run python scripts/quitar_columnas_mapeo.py bronze/providers/dataplor/sl/chile/
+```
+
+Se le pasa una sola ruta: un archivo o una carpeta. Si es carpeta, procesa todos los
+`*priority*.csv` que haya debajo e ignora los que ya son `_v2`.
+
+- `--dry-run` reporta que haria sin escribir nada.
+- `--sobrescribir` rehace un `_v2` que ya exista. **No toca los originales** — el script
+  nunca escribe sobre el archivo de entrada.
+- Un archivo de fuente unica no tiene esas columnas: lo reporta y lo saltea, no escribe un
+  v2 identico. Por eso es seguro apuntarlo a una carpeta con corridas de los dos tipos.
 
 ## Varias corridas: encolar, no lanzar todo junto
 
