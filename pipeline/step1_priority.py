@@ -3,12 +3,12 @@
 Equivalente automatizado de 1_Priority_OnPremise.ipynb.
 """
 
-import json
 import logging
 
 import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 
+from pipeline.csv_text import parse_scores
 from pipeline.io_utils import load_source, save_csv
 
 log = logging.getLogger(__name__)
@@ -51,7 +51,8 @@ DATAPLOR_COLUMNS = [
 
 def calculate_impressions_n_months(df, column_name, months=6, weights=None):
     """Cuenta (o pondera) los meses recientes con popularidad > 0."""
-    parsed = df[column_name].apply(lambda x: json.loads(x) if isinstance(x, str) else x)
+    # JSON de Dataplor o texto aplanado "fecha: score | ..." (prospectos del agente de limpieza)
+    parsed = df[column_name].apply(parse_scores)
 
     def weighted_count(value):
         if not isinstance(value, dict) or not value:

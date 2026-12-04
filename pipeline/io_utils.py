@@ -3,6 +3,7 @@
 import logging
 
 import azure_utils as az
+from pipeline.csv_text import flatten_frame
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,9 @@ def load_data(file_path, container_name):
             df = reader(file_path, container_name)
             if df is None or len(df) == 0:
                 raise ValueError(f"'{file_path}' en '{container_name}' vino vacio")
+            # Los CSV con BOM (los escribe el agente de limpieza) dejan "﻿" pegado
+            # al primer encabezado al leerlos como utf-8
+            df.columns = [str(c).lstrip("﻿") for c in df.columns]
             log.info("  -> %s filas x %s columnas", f"{len(df):,}", df.shape[1])
             return df
 
@@ -42,7 +46,8 @@ def save_csv(df, output):
 
     path = blob_uri(output)
     log.info("Guardando %s filas en '%s/%s'", f"{len(df):,}", output["container_name"], path)
-    az.write_blob_df_csv(path, output["container_name"], df)
+    # Mismo formato que los prospectos: JSON aplanado y ningún campo entre comillas
+    az.write_blob_df_csv(path, output["container_name"], flatten_frame(df))
     return path
 
 
