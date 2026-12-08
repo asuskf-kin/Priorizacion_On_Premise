@@ -55,5 +55,5 @@ def read_blob_bytes(source):
     """Descarga un blob crudo (por ej. el .tif de poblacion) como bytes."""
     container, path = source["container_name"], source["file_path"]
     log.info("Descargando %s de '%s'", path, container)
-    client = az.get_blob_service_client_sas().get_blob_client(container=container, blob=path)
+    client = az.get_blob_service_client().get_blob_client(container=container, blob=path)
     return client.download_blob().readall()
