@@ -22,7 +22,7 @@ uv run python -m pipeline --config peru_all.yaml # una corrida completa
 
 ```
 config.yaml / <pais>_<embotellador>.yaml   una corrida: entradas, salidas, parametros
-.env                                       credenciales (gitignored, ver .env.example)
+.env                                       URL de la cuenta de Azure (gitignored, ver .env.example)
 azure_utils.py                             lectura/escritura en Azure Blob Storage
 pipeline/
   __main__.py      CLI
@@ -63,9 +63,8 @@ Todo vive en el contenedor `prospecting-data`, bajo
 
 ## Reglas del proyecto
 
-**Las credenciales nunca van en el codigo ni en el YAML.** Se leen del `.env`
-(`AZURE_STORAGE_CONNECTION_STRING`, o `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY` /
-`AZURE_STORAGE_SAS_TOKEN`).
+**Azure es solo con Azure AD.** `AZURE_STORAGE_ACCOUNT_URL` (entorno o `.env`) + `az login`;
+ningun secreto en el codigo, el YAML ni el `.env`.
 
 **Las capas geograficas no se vuelven a descargar.** Son del pais entero, no de la corrida:
 sirven para cualquier embotellador y cualquier mes. El YAML solo declara `geodata.prefix` y

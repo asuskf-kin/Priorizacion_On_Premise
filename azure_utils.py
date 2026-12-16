@@ -1,15 +1,14 @@
 """Utilidades de Azure Blob Storage.
 
-Las credenciales NO viven en el codigo: se leen del archivo .env (ver .env.example).
-Variables soportadas, en orden de prioridad:
-
-1. AZURE_STORAGE_CONNECTION_STRING
-2. AZURE_STORAGE_ACCOUNT + AZURE_STORAGE_KEY
-3. AZURE_STORAGE_ACCOUNT + AZURE_STORAGE_SAS_TOKEN
+El acceso es solo por Azure AD: la variable AZURE_STORAGE_ACCOUNT_URL (entorno o .env,
+ver .env.example) y DefaultAzureCredential (`az login`, identidad administrada...).
+No hay ningun secreto en disco; la persona necesita el rol "Storage Blob Data
+Contributor" en la cuenta.
 """
 
 import pandas as pd
 import logging
+from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient, BlobClient, ContainerClient
 import os
 import zipfile
@@ -27,20 +26,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-ENDPOINT_SUFFIX = os.getenv("AZURE_STORAGE_ENDPOINT_SUFFIX", "core.windows.net")
+ACCOUNT_URL_ENV = "AZURE_STORAGE_ACCOUNT_URL"
 
 
 class MissingAzureCredentials(RuntimeError):
-    """Se lanza cuando el .env no tiene credenciales de Azure Blob Storage."""
-
-
-def _account_name():
-    account = os.getenv("AZURE_STORAGE_ACCOUNT")
-    if account:
-        return account
-    conn = os.getenv("AZURE_STORAGE_CONNECTION_STRING", "")
-    match = re.search(r"AccountName=([^;]+)", conn)
-    return match.group(1) if match else None
+    """Se lanza cuando falta AZURE_STORAGE_ACCOUNT_URL o no es https."""
 
 
 # Los defaults del SDK (timeout de 20 s, bloques de 4 MB) se quedan cortos con los
@@ -59,54 +49,29 @@ TRANSFER_OPTIONS = dict(
 
 
 @lru_cache(maxsize=None)
-def _build_client(conn_str, account_url, sas_token):
-    if conn_str:
-        return BlobServiceClient.from_connection_string(conn_str, **TRANSFER_OPTIONS)
-    return BlobServiceClient(account_url=account_url, credential=sas_token, **TRANSFER_OPTIONS)
+def _build_client(account_url):
+    # Cached per URL: one credential (and its token cache) for the whole run
+    return BlobServiceClient(
+        account_url=account_url, credential=DefaultAzureCredential(), **TRANSFER_OPTIONS
+    )
 
 
-def get_blob_service_client_sas(account_url=None, credential=None):
-    """Devuelve un BlobServiceClient usando las credenciales del .env.
-
-    Los parametros se mantienen por compatibilidad con el codigo existente:
-    `credential` solo se usa si se pasa explicitamente (connection string, SAS
-    token o account key); si viene vacio manda el .env.
-    """
-    conn_str = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
-    account = _account_name()
-    key = os.getenv("AZURE_STORAGE_KEY")
-    sas = os.getenv("AZURE_STORAGE_SAS_TOKEN")
-
-    if credential:
-        if credential.startswith("DefaultEndpointsProtocol"):
-            conn_str = credential
-        elif credential.startswith("?") or credential.startswith("sv="):
-            sas, conn_str = credential, None
-        else:
-            key, conn_str = credential, None
-
-    if not conn_str:
-        if account and key:
-            conn_str = (
-                f"DefaultEndpointsProtocol=https;AccountName={account};"
-                f"AccountKey={key};EndpointSuffix={ENDPOINT_SUFFIX}"
-            )
-        elif account and sas:
-            url = account_url or f"https://{account}.blob.{ENDPOINT_SUFFIX}/"
-            return _build_client(None, url, sas if sas.startswith("?") else f"?{sas}")
-        else:
-            raise MissingAzureCredentials(
-                "Faltan credenciales de Azure. Copia .env.example a .env y define "
-                "AZURE_STORAGE_CONNECTION_STRING (o AZURE_STORAGE_ACCOUNT + "
-                "AZURE_STORAGE_KEY / AZURE_STORAGE_SAS_TOKEN)."
-            )
-
-    return _build_client(conn_str, None, None)
+def get_blob_service_client():
+    """BlobServiceClient de la cuenta de AZURE_STORAGE_ACCOUNT_URL, autenticado con Azure AD."""
+    account_url = os.getenv(ACCOUNT_URL_ENV, "").strip()
+    if not account_url:
+        raise MissingAzureCredentials(
+            "Falta AZURE_STORAGE_ACCOUNT_URL: definela (entorno o .env, ver "
+            ".env.example) y corre `az login`."
+        )
+    if not account_url.startswith("https://"):
+        raise MissingAzureCredentials("AZURE_STORAGE_ACCOUNT_URL debe empezar con https://")
+    return _build_client(account_url)
 
 def write_blob_file(blob_path, container_name, local_file_path):
 
     try:
-        blob_service_client = get_blob_service_client_sas()
+        blob_service_client = get_blob_service_client()
         container_client = blob_service_client.get_container_client(container_name)
         blob_client = container_client.get_blob_client(blob_path)
 
@@ -126,7 +91,7 @@ def save_group_to_parquet_temp(group, df, container_name, blob_path):
         upload_blob_in_chunks(temp_path, container_name, f'{blob_path}/{group}.parquet')
 
 def upload_blob_in_chunks(file_path, container_name, blob_name):
-    blob_service_client = get_blob_service_client_sas() 
+    blob_service_client = get_blob_service_client() 
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=blob_name)
     
     with open(file_path, "rb") as data:
@@ -134,7 +99,7 @@ def upload_blob_in_chunks(file_path, container_name, blob_name):
 
 
 def blob_exists(container_name, blob_path):
-    blob_service_client =  get_blob_service_client_sas() 
+    blob_service_client =  get_blob_service_client() 
     container_client = blob_service_client.get_container_client(container_name)
     blob_list = container_client.list_blobs(name_starts_with=blob_path)
     
@@ -144,13 +109,13 @@ def blob_exists(container_name, blob_path):
     return False
 
 def list_blob_files(container_name, blob_path):
-    blob_service_client =  get_blob_service_client_sas() 
+    blob_service_client =  get_blob_service_client() 
     container_client = blob_service_client.get_container_client(container_name)
     blob_list = container_client.list_blobs(name_starts_with=blob_path)
     return [blob.name for blob in blob_list]
 
 def create_blob_directory(container_name, parent_path, directory_name):
-    blob_service_client =  get_blob_service_client_sas() 
+    blob_service_client =  get_blob_service_client() 
     container_client = blob_service_client.get_container_client(container_name)
     
 
@@ -162,14 +127,14 @@ def create_blob_directory(container_name, parent_path, directory_name):
 
 
 def read_parquet_blob(path, container_name):
-    blob_service_client = get_blob_service_client_sas()
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
     stream_downloader = blob_client.download_blob()
     stream = BytesIO(stream_downloader.readall())
     return pd.read_parquet(stream, engine='pyarrow')
 
 def read_blob_df(path, container_name):
-    blob_service_client = get_blob_service_client_sas()  
+    blob_service_client = get_blob_service_client()  
 
     container_client = blob_service_client.get_container_client(container_name)
     parquet_blobs = [blob.name for blob in container_client.list_blobs(name_starts_with=path) if blob.name.endswith(".parquet")]
@@ -179,19 +144,19 @@ def read_blob_df(path, container_name):
     return pd.concat(dataframes, ignore_index=True) if dataframes else pd.DataFrame()
 
 
-def read_sql_from_blob(path,container_name,credential=''):
+def read_sql_from_blob(path,container_name):
     """
     Read the content of an SQL file from Azure Blob Storage.
 
     """
-    blob_service_client = get_blob_service_client_sas()
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
     blob_data = blob_client.download_blob()
     return blob_data.content_as_text()
 
 
-def read_blob_df_csv(path, container_name, credential='', encoding='utf-8'):
-    blob_service_client = get_blob_service_client_sas()
+def read_blob_df_csv(path, container_name, encoding='utf-8'):
+    blob_service_client = get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     csv_blobs = [blob.name for blob in blobs if blob.name.endswith(".csv")]
@@ -209,7 +174,7 @@ def read_blob_df_csv(path, container_name, credential='', encoding='utf-8'):
 
 
 def read_blob_df_json(path, container_name):
-    blob_service_client = get_blob_service_client_sas()
+    blob_service_client = get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     json_blobs = [blob.name for blob in blobs if blob.name.endswith(".json")]
@@ -226,7 +191,7 @@ def read_blob_df_json(path, container_name):
 def read_blob_df_geojson(path, container_name):
     import geopandas as gpd  # import perezoso: solo el paso geo necesita geopandas
 
-    blob_service_client = get_blob_service_client_sas()
+    blob_service_client = get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     geojson_blobs = [blob.name for blob in blobs if blob.name.endswith(".geojson")]
@@ -242,8 +207,8 @@ def read_blob_df_geojson(path, container_name):
         final_gdf = pd.concat(full_gdf, ignore_index=True)
         return final_gdf
 
-def write_blob_parquet(path,container_name,df,credential=''):
-    blob_service_client = get_blob_service_client_sas()
+def write_blob_parquet(path,container_name,df):
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
     parquet_file = BytesIO()
     df.to_parquet(parquet_file, engine='pyarrow')
@@ -251,9 +216,9 @@ def write_blob_parquet(path,container_name,df,credential=''):
     blob_client.upload_blob(data=parquet_file,overwrite=True)
     return True
 
-def write_blob_df(path, container_name, df, credential=''):
+def write_blob_df(path, container_name, df):
     try:
-        blob_service_client = get_blob_service_client_sas()
+        blob_service_client = get_blob_service_client()
        
         if df.empty:
             print("The DataFrame is empty. No file will be uploaded.")
@@ -274,8 +239,8 @@ def write_blob_df(path, container_name, df, credential=''):
         print(f"Error subiendo archivo a Blob Storage: {e}")
         return False
 
-def delete_blob(container_name, blob_name, credential=''):
-    blob_service_client = get_blob_service_client_sas()
+def delete_blob(container_name, blob_name):
+    blob_service_client = get_blob_service_client()
 
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=blob_name)
     
@@ -286,8 +251,8 @@ def delete_blob(container_name, blob_name, credential=''):
         print(f"Error al eliminar el blob: {e}")
 
 
-def write_blob_df_csv(path, container_name, df, credential=''):
-    blob_service_client = get_blob_service_client_sas()
+def write_blob_df_csv(path, container_name, df):
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
     # Usamos utf-8-sig para que Excel y otras herramientas reconozcan tildes y eñes
     csv_content = df.to_csv(index=False, encoding='utf-8-sig')
@@ -297,8 +262,8 @@ def write_blob_df_csv(path, container_name, df, credential=''):
     return True
 
 
-def write_blob_df_excel(path, container_name, df, credential=''):
-    blob_service_client = get_blob_service_client_sas()
+def write_blob_df_excel(path, container_name, df):
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
     # Crear un objeto BytesIO para almacenar el archivo Excel en memoria
     excel_file = BytesIO()
@@ -311,9 +276,9 @@ def write_blob_df_excel(path, container_name, df, credential=''):
     blob_client.upload_blob(data=excel_file, overwrite=True, timeout=6000)
     return True
 
-def write_dict_blob_json(path, container_name, dict, credential=''):
+def write_dict_blob_json(path, container_name, dict):
     # Conectar al cliente de Azure Blob Storage
-    blob_service_client = get_blob_service_client_sas(credential=credential)
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
 
     json_data = json.dumps(dict, ensure_ascii=False, indent=4)
@@ -325,8 +290,8 @@ def write_dict_blob_json(path, container_name, dict, credential=''):
 
     return True
 
-def get_last_updated_file_in_folder(path,container_name="ko-processed-data",credential=''):
-    blob_service_client=get_blob_service_client_sas()
+def get_last_updated_file_in_folder(path,container_name="ko-processed-data"):
+    blob_service_client=get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     blob_names = [blob.name[blob.name.rfind("/") + 1:] for blob in blobs]
@@ -345,8 +310,8 @@ def get_last_updated_file_in_folder(path,container_name="ko-processed-data",cred
     return path,ret
 
 
-def create_zip_from_df_array(dfs,output_path,container_name,credential=''):
-    blob_service_client=get_blob_service_client_sas()
+def create_zip_from_df_array(dfs,output_path,container_name):
+    blob_service_client=get_blob_service_client()
     with BytesIO() as mem_zip:
         with zipfile.ZipFile(mem_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
             for file_name, df in dfs.items():             
@@ -365,8 +330,8 @@ def bottler_id_translation(bottler_id):
     return bottler_id,id
 
 
-def list_files_in_folder(path,container_name="ko-processed-data",credential=''):
-    blob_service_client=get_blob_service_client_sas()
+def list_files_in_folder(path,container_name="ko-processed-data"):
+    blob_service_client=get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     blob_names = [blob.name[blob.name.rfind("/") + 1:] for blob in blobs]
@@ -377,8 +342,8 @@ def list_files_in_folder(path,container_name="ko-processed-data",credential=''):
     return df_list
 
 
-def get_directory_list(path,container_name="ko-processed-data",credential=''):
-    blob_service_client=get_blob_service_client_sas()
+def get_directory_list(path,container_name="ko-processed-data"):
+    blob_service_client=get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     blobs = sorted(blobs, key=lambda x: x.last_modified, reverse=True)
@@ -386,8 +351,8 @@ def get_directory_list(path,container_name="ko-processed-data",credential=''):
     return blob_names
 
 
-def get_directory_list_by_date(path, container_name="ko-processed-data", credential=''):
-    blob_service_client=get_blob_service_client_sas()
+def get_directory_list_by_date(path, container_name="ko-processed-data"):
+    blob_service_client=get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     blobs = sorted(blobs, key=lambda x: x.last_modified, reverse=True)
@@ -441,8 +406,8 @@ def add_request_count(bottler_id, count_type, count, container = "ko-ontrade-dat
 
 
 
-def read_blob_df_csv_optimized(path, container_name, credential=''):
-    blob_service_client = get_blob_service_client_sas()
+def read_blob_df_csv_optimized(path, container_name):
+    blob_service_client = get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     csv_blobs = [blob.name for blob in blobs if blob.name.endswith(".csv")]
@@ -488,14 +453,14 @@ def read_blob_df_csv_optimized(path, container_name, credential=''):
     return full_df
 
 def read_excel_blob(path, container_name):
-    blob_service_client = get_blob_service_client_sas()
+    blob_service_client = get_blob_service_client()
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=path)
     stream_downloader = blob_client.download_blob()
     stream = BytesIO(stream_downloader.readall())
     return pd.read_excel(stream)
 
-def read_json_to_dict(path,container_name,credential=''):
-    blob_service_client = get_blob_service_client_sas()
+def read_json_to_dict(path,container_name):
+    blob_service_client = get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
     blobs = container_client.list_blobs(name_starts_with=path)
     json_blobs = [blob.name for blob in blobs if blob.name.lower().endswith(".json")]
@@ -508,7 +473,7 @@ def read_json_to_dict(path,container_name,credential=''):
     return full_dict
 
 def read_blob_df_single_gzcsv(file_name, container_name, columns=None, chunk_size=100000,dtype_dict=None):
-    blob_service_client = get_blob_service_client_sas()
+    blob_service_client = get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
 
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=file_name)

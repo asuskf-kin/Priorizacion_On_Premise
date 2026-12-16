@@ -41,7 +41,7 @@ raro, decilo al reportar y ofrece renombrarlo; rehacer el paso 1 cuesta pocos mi
 
 ```python
 import azure_utils as az
-svc = az.get_blob_service_client_sas()
+svc = az.get_blob_service_client()
 for b in svc.get_container_client("prospection-datacleaning").list_blobs(
         name_starts_with="Femsa_ON_Premise_COL_20260817/dataplor_cleaned/"):
     print(f"{b.size/1e6:9.1f} MB  {b.name}")

@@ -19,6 +19,7 @@ dependencies = [
     "geopandas",
     "h3",
     "rasterio",
+    "azure-identity>=1.27.1",
 ]
 
 [tool.uv]

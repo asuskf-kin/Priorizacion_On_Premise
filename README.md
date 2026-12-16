@@ -11,7 +11,8 @@ misma logica, pero como codigo Python ejecutable de punta a punta.
 
 ```bash
 uv sync                 # crea .venv e instala todo, con la version de Python correcta
-cp .env.example .env    # y completa las credenciales de Azure
+cp .env.example .env    # y pon la URL de la cuenta de Azure
+az login                # el acceso a Azure es solo con tu usuario (Azure AD)
 ```
 
 `uv sync` se encarga del interprete (Python 3.12: geopandas, rasterio y h3 todavia no
@@ -90,12 +91,11 @@ equivalentes. Es el caso de Peru; Argentina si usa las dos bases.
 
 ## Credenciales
 
-Nunca van en el codigo ni en `config.yaml`: se leen del `.env` (que esta en `.gitignore`).
-`azure_utils.py` acepta, en este orden:
-
-1. `AZURE_STORAGE_CONNECTION_STRING`
-2. `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY`
-3. `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_SAS_TOKEN`
+El acceso es solo por Azure AD: `azure_utils.py` lee `AZURE_STORAGE_ACCOUNT_URL` (del entorno
+o del `.env`, que esta en `.gitignore`) y se autentica con `DefaultAzureCredential`
+(`az login` o identidad administrada). No hay ningun secreto en disco ni en el codigo. Tu
+usuario necesita el rol *Storage Blob Data Contributor* en la cuenta (Owner/Contributor no
+alcanza para leer o escribir blobs).
 
 ## Estructura
 
@@ -107,7 +107,7 @@ peru_all.yaml            corrida de Peru (fuente unica, sin Datamatch)
 pipeline/geodata.py      descubre y reutiliza las capas geograficas del pais
 scripts/ensure_geodata.py  garantiza las capas del pais en Azure (idempotente)
 scripts/upload_geodata.py  sube las capas de country-geodata a Azure
-.env                     credenciales (no se versiona)
+.env                     URL de la cuenta de Azure (no se versiona)
 azure_utils.py           lectura y escritura en Azure Blob Storage
 pipeline/
   __main__.py            CLI
